@@ -8,7 +8,7 @@
 	},
 	"id": "player.fps-tps-bypass",
 	"name": "FPS & TPS Bypass",
-	"version": "v1.1.0",
+	"version": "v1.2.0",
 	"developer": "Player",
 	"description": "Unlock your frame rate and physics tick rate, up to 10000 each.",
 	"settings": {
