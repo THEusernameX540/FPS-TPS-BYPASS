@@ -9,7 +9,64 @@
 #include <cmath>
 #include <thread>
 
+#ifdef GEODE_IS_MACOS
+#include <objc/message.h>
+#include <objc/runtime.h>
+#include <pthread.h>
+#include <pthread/qos.h>
+#endif
+
 using namespace geode::prelude;
+
+// ---------------------------------------------------------------------------
+// macOS timer precision. By default macOS may batch ("coalesce") timers and
+// put the app into App Nap to save power, which makes the game's frame timer
+// fire unevenly. Telling the system the app is latency-critical turns that
+// off, the same way audio and game apps do. Written with the plain Objective-C
+// runtime calls so the mod needs no Objective-C source file.
+// ---------------------------------------------------------------------------
+#ifdef GEODE_IS_MACOS
+namespace {
+    id g_latencyActivity = nullptr;
+
+    void setLatencyCritical(bool on) {
+        Class processInfoClass = (Class)objc_getClass("NSProcessInfo");
+        if (!processInfoClass) return;
+        id processInfo = reinterpret_cast<id (*)(Class, SEL)>(objc_msgSend)(
+            processInfoClass, sel_registerName("processInfo")
+        );
+        if (!processInfo) return;
+
+        if (on && !g_latencyActivity) {
+            // NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical
+            constexpr unsigned long long options = 0x00EFFFFFULL | 0xFF00000000ULL;
+            id reason = reinterpret_cast<id (*)(Class, SEL, char const*)>(objc_msgSend)(
+                (Class)objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"),
+                "FPS bypass frame pacing"
+            );
+            id activity = reinterpret_cast<id (*)(id, SEL, unsigned long long, id)>(objc_msgSend)(
+                processInfo, sel_registerName("beginActivityWithOptions:reason:"), options, reason
+            );
+            if (activity) {
+                g_latencyActivity = reinterpret_cast<id (*)(id, SEL)>(objc_msgSend)(
+                    activity, sel_registerName("retain")
+                );
+            }
+            // Run the game's main thread at the highest normal priority.
+            pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+        }
+        else if (!on && g_latencyActivity) {
+            reinterpret_cast<void (*)(id, SEL, id)>(objc_msgSend)(
+                processInfo, sel_registerName("endActivity:"), g_latencyActivity
+            );
+            reinterpret_cast<void (*)(id, SEL)>(objc_msgSend)(
+                g_latencyActivity, sel_registerName("release")
+            );
+            g_latencyActivity = nullptr;
+        }
+    }
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // Settings, cached so the per-frame hooks never look them up.
@@ -39,6 +96,7 @@ namespace {
     using Clock = std::chrono::steady_clock;
     bool g_pacing = false;
     Clock::time_point g_nextFrame{};
+    constexpr int MAX_PACED_FPS = 1000;
 
     void applyFPS() {
         auto gm = GameManager::get();
@@ -50,6 +108,7 @@ namespace {
             // and the game uses its timer-based loop.
             PlatformToolbox::toggleVerticalSync(false);
             PlatformToolbox::toggleForceTimer(true);
+            setLatencyCritical(true);
 #endif
             int fps = g_fps;
 #ifdef GEODE_IS_IOS
@@ -65,7 +124,9 @@ namespace {
             g_nextFrame = Clock::now();
             // Tick at least 1000 times a second and at least twice per target
             // frame, so a frame is never late by more than about 1 ms.
-            double const tickRate = std::max(2.0 * fps, 1000.0);
+            // Asking for much more than 2000 ticks makes the macOS timer
+            // misbehave (a 5010 target gave an unsteady ~500), so cap it.
+            double const tickRate = std::clamp(2.0 * fps, 1000.0, 2000.0);
             CCDirector::get()->setAnimationInterval(1.0 / tickRate);
 #endif
         }
@@ -73,6 +134,7 @@ namespace {
             g_pacing = false;
 #ifdef GEODE_IS_MACOS
             PlatformToolbox::toggleVerticalSync(gm->m_vsyncEnabled);
+            setLatencyCritical(false);
 #endif
             // Let the game put back its own frame rate setting.
             gm->updateCustomFPS();
@@ -114,8 +176,9 @@ class $modify(FTBGameManager, GameManager) {
 };
 
 // Only let a frame through when our clock says it's due. Ticks that arrive
-// more than 1.5 ms early are skipped (another tick comes within 1 ms); ticks
-// that arrive just before the deadline wait out the last bit precisely.
+// more than 2 ms early are skipped (another tick comes within about 1 ms);
+// ticks that arrive closer to the deadline wait out the rest precisely, so a
+// slightly late timer tick can't make a frame late.
 class $modify(FTBDirector, CCDisplayLinkDirector) {
     void mainLoop() {
         if (!g_pacing) {
@@ -123,12 +186,15 @@ class $modify(FTBDirector, CCDisplayLinkDirector) {
             return;
         }
 
+        // The game's timer can't tick faster than about 1000 times a second,
+        // so above that we simply draw on every tick.
+        int const fps = std::clamp(g_fps, 1, MAX_PACED_FPS);
         auto const frame = std::chrono::duration_cast<Clock::duration>(
-            std::chrono::duration<double>(1.0 / static_cast<double>(std::max(g_fps, 1)))
+            std::chrono::duration<double>(1.0 / static_cast<double>(fps))
         );
         auto now = Clock::now();
         if (now < g_nextFrame) {
-            if (g_nextFrame - now > std::chrono::microseconds(1500)) return;
+            if (g_nextFrame - now > std::chrono::microseconds(2000)) return;
             while (Clock::now() < g_nextFrame) std::this_thread::yield();
             now = Clock::now();
         }
