@@ -8,9 +8,9 @@
 	},
 	"id": "player.fps-tps-bypass",
 	"name": "FPS & TPS Bypass",
-	"version": "v1.2.1",
+	"version": "v1.3.0",
 	"developer": "Player",
-	"description": "Unlock your frame rate and physics tick rate, up to 10000 each.",
+	"description": "Unlock your frame rate (up to 1000) and physics tick rate (up to 10000).",
 	"settings": {
 		"fps-title": {
 			"type": "title",
@@ -26,9 +26,9 @@
 			"type": "int",
 			"default": 240,
 			"min": 30,
-			"max": 10000,
+			"max": 1000,
 			"name": "Target FPS",
-			"description": "How many frames per second the game tries to run at. Your computer decides how many it can really reach.",
+			"description": "How many frames per second the game tries to run at. <cy>The game's frame timer can't go past about 1000</c>, so higher values act like 1000.",
 			"enable-if": "fps-enabled",
 			"control": {
 				"arrows": true,
