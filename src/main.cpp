@@ -34,9 +34,8 @@ namespace {
     constexpr double MAX_CATCH_UP_SECONDS = 1.0 / 20.0;
 
     // Frame pacing. The game's own frame timer on macOS is uneven (a 750 FPS
-    // target gave 700-1000+) and tops out near 1000 ticks a second, so we ask
-    // it to tick as fast as it can and let our own clock decide when frames
-    // are drawn.
+    // target gave 700-1000+), so we ask it to tick faster than the target and
+    // let our own clock decide which ticks actually draw a frame.
     using Clock = std::chrono::steady_clock;
     bool g_pacing = false;
     Clock::time_point g_nextFrame{};
@@ -64,8 +63,9 @@ namespace {
 #else
             g_pacing = true;
             g_nextFrame = Clock::now();
-            // Ask for the fastest tick the timer can give (about 1 ms in practice).
-            double const tickRate = std::max(2.0 * fps, 2000.0);
+            // Tick at least 1000 times a second and at least twice per target
+            // frame, so a frame is never late by more than about 1 ms.
+            double const tickRate = std::max(2.0 * fps, 1000.0);
             CCDirector::get()->setAnimationInterval(1.0 / tickRate);
 #endif
         }
@@ -113,10 +113,9 @@ class $modify(FTBGameManager, GameManager) {
     }
 };
 
-// The game's timer on macOS can't tick faster than about 1000 times a second.
-// So on each tick we draw every frame that falls due before the next tick
-// (about 1 ms away), waiting precisely for each one. Below 1000 FPS that's
-// zero or one frame per tick; above it, several frames per tick.
+// Only let a frame through when our clock says it's due. Ticks that arrive
+// more than 1.5 ms early are skipped (another tick comes within 1 ms); ticks
+// that arrive just before the deadline wait out the last bit precisely.
 class $modify(FTBDirector, CCDisplayLinkDirector) {
     void mainLoop() {
         if (!g_pacing) {
@@ -127,28 +126,19 @@ class $modify(FTBDirector, CCDisplayLinkDirector) {
         auto const frame = std::chrono::duration_cast<Clock::duration>(
             std::chrono::duration<double>(1.0 / static_cast<double>(std::max(g_fps, 1)))
         );
-        // Stop before the next timer tick, so the game still handles input
-        // and other events between ticks.
-        auto const windowEnd = Clock::now() + std::chrono::microseconds(900);
-
-        while (true) {
-            auto now = Clock::now();
-            if (now < g_nextFrame) {
-                // Not due before the next tick: let that tick draw it.
-                if (g_nextFrame > windowEnd) return;
-                while (Clock::now() < g_nextFrame) std::this_thread::yield();
-                now = Clock::now();
-            }
-
-            g_nextFrame += frame;
-            // If we've fallen more than a frame behind (the Mac can't keep up
-            // with the target), start counting from now instead of rushing.
-            if (now - g_nextFrame > frame) g_nextFrame = now;
-
-            CCDisplayLinkDirector::mainLoop();
-
-            if (Clock::now() >= windowEnd) return;
+        auto now = Clock::now();
+        if (now < g_nextFrame) {
+            if (g_nextFrame - now > std::chrono::microseconds(1500)) return;
+            while (Clock::now() < g_nextFrame) std::this_thread::yield();
+            now = Clock::now();
         }
+
+        g_nextFrame += frame;
+        // If we've fallen more than a frame behind (the Mac can't keep up with
+        // the target), start counting from now instead of rushing to catch up.
+        if (now - g_nextFrame > frame) g_nextFrame = now;
+
+        CCDisplayLinkDirector::mainLoop();
     }
 };
 
