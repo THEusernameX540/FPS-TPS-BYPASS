@@ -2,9 +2,12 @@
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/GameManager.hpp>
+#include <Geode/modify/CCDisplayLinkDirector.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <thread>
 
 using namespace geode::prelude;
 
@@ -30,6 +33,13 @@ namespace {
     // tries to catch up thousands of ticks.
     constexpr double MAX_CATCH_UP_SECONDS = 1.0 / 20.0;
 
+    // Frame pacing. The game's own frame timer on macOS is uneven (a 750 FPS
+    // target gave 700-1000+), so we ask it to tick faster than the target and
+    // let our own clock decide which ticks actually draw a frame.
+    using Clock = std::chrono::steady_clock;
+    bool g_pacing = false;
+    Clock::time_point g_nextFrame{};
+
     void applyFPS() {
         auto gm = GameManager::get();
         if (!gm) return;
@@ -47,9 +57,20 @@ namespace {
             // the screen's refresh rate (60Hz, or 120Hz on ProMotion screens).
             fps = std::min(fps, 120);
 #endif
+#ifdef GEODE_IS_IOS
+            g_pacing = false;
             CCDirector::get()->setAnimationInterval(1.0 / static_cast<double>(fps));
+#else
+            g_pacing = true;
+            g_nextFrame = Clock::now();
+            // Tick at least 1000 times a second and at least twice per target
+            // frame, so a frame is never late by more than about 1 ms.
+            double const tickRate = std::max(2.0 * fps, 1000.0);
+            CCDirector::get()->setAnimationInterval(1.0 / tickRate);
+#endif
         }
         else {
+            g_pacing = false;
 #ifdef GEODE_IS_MACOS
             PlatformToolbox::toggleVerticalSync(gm->m_vsyncEnabled);
 #endif
@@ -89,6 +110,35 @@ class $modify(FTBGameManager, GameManager) {
     void updateCustomFPS() {
         GameManager::updateCustomFPS();
         if (g_fpsOn) applyFPS();
+    }
+};
+
+// Only let a frame through when our clock says it's due. Ticks that arrive
+// more than 1.5 ms early are skipped (another tick comes within 1 ms); ticks
+// that arrive just before the deadline wait out the last bit precisely.
+class $modify(FTBDirector, CCDisplayLinkDirector) {
+    void mainLoop() {
+        if (!g_pacing) {
+            CCDisplayLinkDirector::mainLoop();
+            return;
+        }
+
+        auto const frame = std::chrono::duration_cast<Clock::duration>(
+            std::chrono::duration<double>(1.0 / static_cast<double>(std::max(g_fps, 1)))
+        );
+        auto now = Clock::now();
+        if (now < g_nextFrame) {
+            if (g_nextFrame - now > std::chrono::microseconds(1500)) return;
+            while (Clock::now() < g_nextFrame) std::this_thread::yield();
+            now = Clock::now();
+        }
+
+        g_nextFrame += frame;
+        // If we've fallen more than a frame behind (the Mac can't keep up with
+        // the target), start counting from now instead of rushing to catch up.
+        if (now - g_nextFrame > frame) g_nextFrame = now;
+
+        CCDisplayLinkDirector::mainLoop();
     }
 };
 
