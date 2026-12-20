@@ -8,7 +8,7 @@
 	},
 	"id": "player.fps-tps-bypass",
 	"name": "FPS & TPS Bypass",
-	"version": "v1.3.0",
+	"version": "v1.4.0",
 	"developer": "Player",
 	"description": "Unlock your frame rate (up to 1000) and physics tick rate (up to 10000).",
 	"settings": {
@@ -40,6 +40,13 @@
 				"input": true
 			}
 		},
+		"auto-fps": {
+			"type": "bool",
+			"default": true,
+			"name": "Auto FPS",
+			"description": "If your computer can't hold the Target FPS steadily, lower it automatically to a rate it <cy>can</c> hold, and retry higher every few seconds. A steady frame rate feels smoother than a higher one that jumps around.",
+			"enable-if": "fps-enabled"
+		},
 		"tps-title": {
 			"type": "title",
 			"name": "Physics (TPS)"
@@ -67,6 +74,13 @@
 				"slider-step": 60,
 				"input": true
 			}
+		},
+		"auto-tps": {
+			"type": "bool",
+			"default": true,
+			"name": "Auto TPS",
+			"description": "Rounds your TPS to a whole multiple of your actual frame rate, so every frame gets the same number of physics ticks. For example 480 TPS at 500 FPS becomes 500 TPS. <cy>Without this, some frames get no tick, which looks like stutter.</c> Needs FPS Bypass on.",
+			"enable-if": "tps-enabled"
 		}
 	}
 }
