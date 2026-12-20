@@ -1,0 +1,72 @@
+{
+	"geode": "6.1.0",
+	"gd": {
+		"win": "2.2091",
+		"android": "2.2091",
+		"mac": "2.2091",
+		"ios": "2.2091"
+	},
+	"id": "player.fps-tps-bypass",
+	"name": "FPS & TPS Bypass",
+	"version": "v1.0.0",
+	"developer": "Player",
+	"description": "Unlock your frame rate and physics tick rate, up to 10000 each.",
+	"settings": {
+		"fps-title": {
+			"type": "title",
+			"name": "Frame rate (FPS)"
+		},
+		"fps-enabled": {
+			"type": "bool",
+			"default": true,
+			"name": "FPS Bypass",
+			"description": "Lets the game draw more frames per second than your screen's refresh rate. On a <cy>60Hz</c> screen you still only <cy>see</c> 60 of them, but your inputs are read sooner, so the game feels more responsive. <cy>On iOS the most is your screen's refresh rate (60 or 120).</c>"
+		},
+		"fps": {
+			"type": "int",
+			"default": 240,
+			"min": 30,
+			"max": 10000,
+			"name": "Target FPS",
+			"description": "How many frames per second the game tries to run at. Your computer decides how many it can really reach.",
+			"enable-if": "fps-enabled",
+			"control": {
+				"arrows": true,
+				"arrow-step": 60,
+				"big-arrows": true,
+				"big-arrow-step": 1000,
+				"slider": true,
+				"slider-step": 60,
+				"input": true
+			}
+		},
+		"tps-title": {
+			"type": "title",
+			"name": "Physics (TPS)"
+		},
+		"tps-enabled": {
+			"type": "bool",
+			"default": true,
+			"name": "TPS Bypass",
+			"description": "Runs the game's physics at your own tick rate instead of the normal <cy>240</c> ticks per second. Higher TPS gives smoother, more precise movement. <cr>Some levels can play differently at a TPS other than 240.</c>"
+		},
+		"tps": {
+			"type": "int",
+			"default": 480,
+			"min": 240,
+			"max": 10000,
+			"name": "Target TPS",
+			"description": "Physics ticks per second. <cy>240</c> is the normal game. Very high values (several thousand) cost a lot of CPU in busy levels.",
+			"enable-if": "tps-enabled",
+			"control": {
+				"arrows": true,
+				"arrow-step": 60,
+				"big-arrows": true,
+				"big-arrow-step": 1000,
+				"slider": true,
+				"slider-step": 60,
+				"input": true
+			}
+		}
+	}
+}
