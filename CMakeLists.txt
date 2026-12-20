@@ -8,7 +8,7 @@ else()
 endif()
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
-project(FPSTPSBypass VERSION 1.0.0)
+project(FPSTPSBypass VERSION 1.3.0)
 
 # Add all source files inside src (recursively)
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS src/*.cpp)
@@ -26,3 +26,8 @@ add_subdirectory($ENV{GEODE_SDK} ${CMAKE_CURRENT_BINARY_DIR}/geode)
 
 # Set up dependencies, resources, and link Geode.
 setup_geode_mod(${PROJECT_NAME})
+
+# The macOS build calls the Objective-C runtime (for precise frame timing).
+if (APPLE)
+    target_link_libraries(${PROJECT_NAME} objc)
+endif()
