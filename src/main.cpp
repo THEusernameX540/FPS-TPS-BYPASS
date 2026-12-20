@@ -74,8 +74,10 @@ namespace {
 namespace {
     bool g_fpsOn = true;
     int g_fps = 240;
+    bool g_autoFps = true;
     bool g_tpsOn = true;
     int g_tps = 480;
+    bool g_autoTps = true;
 
     // TPS bypass state.
     bool g_inStep = false;         // true while we run one of our own physics ticks
@@ -97,6 +99,87 @@ namespace {
     bool g_pacing = false;
     Clock::time_point g_nextFrame{};
     constexpr int MAX_PACED_FPS = 1000;
+
+    // Auto FPS: the frame rate we actually pace to. Starts at the target and
+    // is lowered to what the Mac can hold steadily, then retried upward now
+    // and then in case things got lighter.
+    int g_effFps = 240;
+    Clock::time_point g_windowStart{};
+    Clock::time_point g_lastFrameTime{};
+    Clock::time_point g_lastChange{};
+    int g_windowFrames = 0;
+    int g_missedWindows = 0;
+    bool g_windowHadGap = false;
+
+    int pacedTarget() {
+        return std::clamp(g_fps, 1, MAX_PACED_FPS);
+    }
+
+    // Auto TPS: a whole multiple of the frame rate, so every frame gets the
+    // same number of physics ticks. With 480 TPS at 500 FPS, for example, one
+    // frame in 25 would get no tick at all, which shows up as a stutter.
+    int effectiveTps() {
+        if (!g_autoTps || !g_pacing) return g_tps;
+        int const fps = std::max(g_autoFps ? g_effFps : pacedTarget(), 1);
+        int const perFrame = std::max(1, static_cast<int>(std::lround(
+            static_cast<double>(g_tps) / static_cast<double>(fps)
+        )));
+        int tps = fps * perFrame;
+        while (tps > 10000 && perFrame > 1) tps -= fps;
+        return std::max(tps, 1);
+    }
+
+    void resetAutoFps() {
+        auto const now = Clock::now();
+        g_effFps = pacedTarget();
+        g_windowStart = now;
+        g_lastFrameTime = now;
+        g_lastChange = now;
+        g_windowFrames = 0;
+        g_missedWindows = 0;
+        g_windowHadGap = false;
+    }
+
+    // Called once per drawn frame. Every second, compare frames drawn with
+    // frames wanted.
+    void trackAutoFps(Clock::time_point now) {
+        using namespace std::chrono;
+        if (now - g_lastFrameTime > milliseconds(100)) g_windowHadGap = true;
+        g_lastFrameTime = now;
+        ++g_windowFrames;
+
+        auto const elapsed = duration<double>(now - g_windowStart).count();
+        if (elapsed < 1.0) return;
+
+        double const achieved = g_windowFrames / elapsed;
+        bool const usable = !g_windowHadGap; // skip loading screens, window hidden, etc.
+        g_windowStart = now;
+        g_windowFrames = 0;
+        g_windowHadGap = false;
+        if (!usable || !g_autoFps) return;
+
+        int const target = pacedTarget();
+        if (achieved < 0.93 * g_effFps) {
+            // Two short seconds in a row: settle a bit below what we reached.
+            if (++g_missedWindows >= 2) {
+                int const lowered = std::max(60, static_cast<int>(achieved * 0.95) / 10 * 10);
+                if (lowered < g_effFps) {
+                    g_effFps = lowered;
+                    log::info("Auto FPS: lowered to {} (reached {:.0f})", g_effFps, achieved);
+                }
+                g_missedWindows = 0;
+                g_lastChange = now;
+            }
+        }
+        else {
+            g_missedWindows = 0;
+            // Holding steady below the target: try 10% higher every 10 seconds.
+            if (g_effFps < target && now - g_lastChange > seconds(10)) {
+                g_effFps = std::min(target, g_effFps + std::max(10, g_effFps / 10));
+                g_lastChange = now;
+            }
+        }
+    }
 
     void applyFPS() {
         auto gm = GameManager::get();
@@ -122,6 +205,7 @@ namespace {
 #else
             g_pacing = true;
             g_nextFrame = Clock::now();
+            resetAutoFps();
             // Tick at least 1000 times a second and at least twice per target
             // frame, so a frame is never late by more than about 1 ms.
             // Asking for much more than 2000 ticks makes the macOS timer
@@ -155,8 +239,10 @@ namespace {
 $on_mod(Loaded) {
     bindSetting("fps-enabled", g_fpsOn, applyFPS);
     bindSetting("fps", g_fps, applyFPS);
+    bindSetting("auto-fps", g_autoFps, applyFPS);
     bindSetting("tps-enabled", g_tpsOn);
     bindSetting("tps", g_tps);
+    bindSetting("auto-tps", g_autoTps);
 }
 
 // Apply the frame rate once the game is fully up.
@@ -188,7 +274,7 @@ class $modify(FTBDirector, CCDisplayLinkDirector) {
 
         // The game's timer can't tick faster than about 1000 times a second,
         // so above that we simply draw on every tick.
-        int const fps = std::clamp(g_fps, 1, MAX_PACED_FPS);
+        int const fps = std::clamp(g_autoFps ? g_effFps : g_fps, 1, MAX_PACED_FPS);
         auto const frame = std::chrono::duration_cast<Clock::duration>(
             std::chrono::duration<double>(1.0 / static_cast<double>(fps))
         );
@@ -204,6 +290,7 @@ class $modify(FTBDirector, CCDisplayLinkDirector) {
         // the target), start counting from now instead of rushing to catch up.
         if (now - g_nextFrame > frame) g_nextFrame = now;
 
+        trackAutoFps(now);
         CCDisplayLinkDirector::mainLoop();
     }
 };
@@ -244,10 +331,17 @@ class $modify(FTBGameLayer, GJBaseGameLayer) {
             return;
         }
 
-        double const tickTime = 1.0 / static_cast<double>(std::max(g_tps, 1));
+        double const tickTime = 1.0 / static_cast<double>(std::max(effectiveTps(), 1));
 
         fields->m_clock = std::min(fields->m_clock + dt, MAX_CATCH_UP_SECONDS);
-        int const ticks = static_cast<int>(std::floor(fields->m_clock / tickTime));
+        // With Auto TPS each frame should hold a whole number of ticks, so
+        // round instead of rounding down: tiny timing jitter then doesn't flip
+        // a frame between n-1 and n+1 ticks. The leftover (which can be a
+        // little negative) carries into the next frame, so no time is lost.
+        double const exactTicks = fields->m_clock / tickTime;
+        int const ticks = static_cast<int>(
+            (g_autoTps && g_pacing) ? std::lround(exactTicks) : std::floor(exactTicks)
+        );
         if (ticks <= 0) {
             // Frame rate is higher than the tick rate: nothing to simulate yet.
             return;
